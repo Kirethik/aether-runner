@@ -41,5 +41,6 @@ jobs:
   - <<: *smoke
     id: smoke-K
     account: K
-    slug: aether-runner-smoke-race
-    enabled: false           # lost the race; its session hung on a GPU (38 min) and was deleted
+    slug: aether-runner-smoke-k2   # fresh full run: P's account gets no GPU (plain probe queued 4+ min at 01:15)
+    enabled: true
+    race: null               # independent of the race: P already 'won' it but gets no GPU
