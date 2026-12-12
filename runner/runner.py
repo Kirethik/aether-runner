@@ -28,6 +28,13 @@ ISSUE_PREFIX = "[aether-runner]"
 # "NvidiaTeslaP100" is currently served as a single T4 and starts at once; "NvidiaTeslaT4"
 # means T4 x2, which sat QUEUED for 3+ h on 2026-12-12. AETHER uses one GPU.
 DEFAULT_MACHINE = "NvidiaTeslaP100"
+# Manifest caches are private per account (pr4neeth's notebook cannot be
+# attached by A or K), so each account has its own copy.
+CACHES = {
+    "P": ["kernel:pr4neeth/aether-v2-pipeline-checks"],
+    "A": ["dataset:browneyeskirethik/aether-manifest-cache"],
+    "K": ["dataset:kapilkannaa/aether-manifest-cache"],
+}
 STATUS_RE = re.compile(r'has status "(?:KernelWorkerStatus\.)?([A-Z_]+)"')
 
 
@@ -86,11 +93,15 @@ def push_part(job: dict, owner: str, part: int) -> str:
            "train_args": job["train_args"], "max_hours": job.get("max_hours", 11.0),
            "dataset_marker": job.get("dataset_marker", "aether_nepal")}
     kernel_sources = list(job.get("kernel_sources", []))
+    dataset_sources = list(job.get("dataset_sources", []))
+    for src in CACHES.get(job["account"], []):     # each account attaches its own cache copy
+        kind, ref = src.split(":", 1)
+        (kernel_sources if kind == "kernel" else dataset_sources).append(ref)
     if part > 1:
         kernel_sources.append(f"{owner}/{job['slug']}-p{part - 1}")
     meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
-            "machine_shape": job.get("machine_shape", DEFAULT_MACHINE), "dataset_sources": job.get("dataset_sources", []),
+            "machine_shape": job.get("machine_shape", DEFAULT_MACHINE), "dataset_sources": dataset_sources,
             "kernel_sources": kernel_sources, "competition_sources": [], "model_sources": []}
     with tempfile.TemporaryDirectory() as d:
         code = TEMPLATE.read_text().replace("__CFG__", json.dumps(cfg))

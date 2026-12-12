@@ -12,7 +12,7 @@ accounts:            # account key -> Kaggle username; token = secret KAGGLE_TOK
 defaults: &defaults
   repo: https://github.com/Praneeth1-O-1/AETHER.git
   dataset_sources: [kirethikb/aether-real-cloud-multimodal-eo]
-  kernel_sources: [pr4neeth/aether-v2-pipeline-checks]     # manifest caches: skips the 42-min scan
+  # manifest caches are attached per account by the runner (runner.CACHES)
   dataset_marker: aether_nepal
   max_hours: 11.0
 

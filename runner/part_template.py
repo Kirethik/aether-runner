@@ -31,9 +31,13 @@ def find_dataset_root():
 
 
 def find_caches():
+    """Manifest caches: a notebook's .manifest_cache folder, or an
+    <owner>/aether-manifest-cache dataset. Without them train.py spends ~42 min
+    scanning 19k tiles, so a missing cache is fatal (see below)."""
     for d, dirs, files in os.walk("/kaggle/input"):
         dirs[:] = [x for x in dirs if not x.startswith("aether_")]
-        if d.endswith(".manifest_cache") and any(f.startswith("manifest_") for f in files):
+        named = d.endswith(".manifest_cache") or d.endswith("aether-manifest-cache")
+        if named and any(f.startswith("manifest_") and f.endswith(".json") for f in files):
             return d
     return None
 
@@ -48,6 +52,8 @@ root, caches = find_dataset_root(), find_caches()
 print("PART", CFG["part"], "| DATASET_ROOT", root, "| CACHES", caches, flush=True)
 if root is None:
     sys.exit("FATAL: dataset not mounted")
+if caches is None:
+    sys.exit("FATAL: manifest caches not mounted -- would waste ~42 min of GPU on a scan")
 import torch
 if not torch.cuda.is_available():
     sys.exit("FATAL: no GPU in this session")
