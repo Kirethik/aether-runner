@@ -5,6 +5,7 @@ name: runner
 on:
   schedule:
     - cron: "17 * * * *"
+    - cron: "47 * * * *"   # second slot: GitHub silently drops some scheduled runs
   workflow_dispatch:
   push:
     branches: [main]
