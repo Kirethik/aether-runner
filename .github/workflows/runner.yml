@@ -4,10 +4,8 @@ name: runner
 # free 2,000 Actions minutes/month (~1 min per tick).
 on:
   schedule:
-    # TEMPORARY: every 5 min while the smoke race is queued (~290 Actions
-    # min/day of the private repo's 2,000/month). Revert to the two :17/:47
-    # slots once the smoke test passes.
-    - cron: "*/5 * * * *"
+    - cron: "17 * * * *"
+    - cron: "47 * * * *"   # second slot: GitHub silently drops some scheduled runs
   workflow_dispatch:
   push:
     branches: [main]
