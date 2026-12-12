@@ -32,12 +32,14 @@ jobs:
     train_args: >-
       --split-key official --epochs 3 --batch-size 4 --num-workers 2
       --limit-train 48 --limit-val 16 --amp fp16 --selection-metric best_iou --seed 0
-    enabled: true
+    enabled: false           # lost the race; queued copy deleted
   - <<: *smoke
-    id: smoke-P
+    id: smoke-P              # race winner (part 1 passed)
     account: P
     slug: aether-runner-smoke-race
+    enabled: true
   - <<: *smoke
     id: smoke-K
     account: K
     slug: aether-runner-smoke-race
+    enabled: false           # lost the race; its session hung on a GPU (38 min) and was deleted
