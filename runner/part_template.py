@@ -9,11 +9,18 @@ W = Path("/kaggle/working")
 CK = W / f"ck_{CFG['name']}"
 
 
-def sh(cmd, cwd=None, log=None):
+def sh(cmd, cwd=None, log=None, limit_min=None):
+    """Run a shell step; a step that exceeds limit_min is killed (watchdog),
+    so a hang ends the session instead of burning GPU quota for 12 h."""
     print(f"\n$ {cmd}", flush=True)
     if log:
         cmd = f"set -o pipefail; ( {cmd} ) 2>&1 | tee -a '{log}'"
-    return subprocess.run(["bash", "-c", cmd], cwd=cwd).returncode
+    try:
+        return subprocess.run(["bash", "-c", cmd], cwd=cwd,
+                              timeout=None if limit_min is None else limit_min * 60).returncode
+    except subprocess.TimeoutExpired:
+        print(f"WATCHDOG: step exceeded {limit_min} min and was killed: {cmd[:120]}", flush=True)
+        return 124
 
 
 def find_dataset_root():
@@ -53,10 +60,11 @@ if CFG["part"] > 1:
     print("RESUME FROM", resume, flush=True)
 
 repo = W / "AETHER"
-if sh(f"git clone -q {CFG['repo']} {repo}") or sh(f"git checkout -q {CFG['commit']}", cwd=repo):
+if sh(f"git clone -q {CFG['repo']} {repo}", limit_min=10) or sh(f"git checkout -q {CFG['commit']}", cwd=repo, limit_min=2):
     sys.exit("FATAL: could not check out the pinned commit")
 sh("git log -1 --oneline", cwd=repo)
-sh("pip install -q -r requirements.txt", cwd=repo)
+if sh("pip install -q -r requirements.txt", cwd=repo, limit_min=20):
+    sys.exit("FATAL: pip install failed or hung")
 if caches:
     shutil.copytree(caches, repo / ".manifest_cache", dirs_exist_ok=True)
 
@@ -66,7 +74,8 @@ cmd = (f"python train.py --dataset-root '{root}' {CFG['train_args']} "
        f"--checkpoint-dir {CK} --max-hours {hours_left:.3f}")
 if resume:
     cmd += f" --resume {resume}"
-rc = sh(cmd, cwd=repo, log=CK / "train.log")
+# train.py stops itself via --max-hours; the watchdog only fires on a real hang.
+rc = sh(cmd, cwd=repo, log=CK / "train.log", limit_min=max(hours_left, 0) * 60 + 25)
 shutil.rmtree(repo, ignore_errors=True)
 print("PART", CFG["part"], "exit", rc, "| DONE" if (CK / "DONE").exists() else "| not done (time guard)", flush=True)
 sys.exit(f"FATAL: training failed (exit {rc})" if rc else 0)
