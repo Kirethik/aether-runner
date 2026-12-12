@@ -21,8 +21,8 @@ jobs:
   # exercises launch -> time guard -> next part -> resume -> DONE -> issue.
   - <<: *defaults
     id: smoke-resume
-    account: P            # moved from A: A's GPU session sat QUEUED for 2+ h
-    slug: aether-runner-smoke2   # smoke (v1) is stuck in the T4 x2 queue
+    account: A            # A: 0/30 GPU h used, single-T4 starts at once; P's GPU queue is blocked
+    slug: aether-runner-smoke3
     commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b      # paper-fixes: resume fix + time guard
     max_parts: 4
     max_hours: 0.01
