@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from runner.decide import RUNNING_STATES, Action, decide
+from runner.decide import RUNNING_STATES, Action, decide, race_leaders
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path(__file__).with_name("part_template.py")
@@ -43,14 +43,27 @@ def kaggle(account: str, *args: str, cwd: str | None = None) -> subprocess.Compl
 def part_status(account: str, ref: str) -> str | None:
     """Kaggle status of a notebook, or None if it does not exist yet."""
     r = kaggle(account, "kernels", "status", ref)
-    m = STATUS_RE.search(r.stdout + r.stderr)
-    return m.group(1) if m else None
+    out = r.stdout + r.stderr
+    m = STATUS_RE.search(out)
+    if m:
+        return m.group(1)
+    if re.search(r"not found|404|Cannot access kernel|was denied", out, re.I):
+        return None
+    # Anything else (CLI crash, network error) must NOT read as "missing",
+    # or the runner would launch a duplicate part.
+    raise RuntimeError(f"kaggle status {ref}: unexpected output: {out.strip()[-300:]}")
 
 
 def has_done_marker(account: str, ref: str) -> bool:
     with tempfile.TemporaryDirectory() as d:
         kaggle(account, "kernels", "output", ref, "-p", d, "--file-pattern", r"(^|/)DONE$", "-q")
         return any(p.name == "DONE" for p in Path(d).rglob("DONE"))
+
+
+def delete_kernel(account: str, ref: str) -> None:
+    r = kaggle(account, "kernels", "delete", ref, "-y")
+    if r.returncode != 0:
+        raise RuntimeError(f"delete {ref} failed: {(r.stdout + r.stderr).strip()[-300:]}")
 
 
 def log_tail(account: str, ref: str, lines: int = 50) -> str:
@@ -137,21 +150,32 @@ def survey(jobs: list[dict], accounts: dict) -> dict[str, dict[int, str]]:
 
 def tick(queue_path: Path, dry: bool) -> int:
     accounts, jobs = load_queue(queue_path)
-    statuses = survey(jobs, accounts)
+    try:
+        statuses = survey(jobs, accounts)
+    except RuntimeError as e:   # cannot see Kaggle reliably: do nothing this tick
+        print(f"survey failed, no action this tick: {e}")
+        return 1
     titles = issue_titles()
     busy = {a: False for a in accounts}
     for j in jobs:
         st = statuses[j["id"]]
         if st and st[max(st)] in RUNNING_STATES:
             busy[j["account"]] = True
-    finished = set()
+    done_by = {}
+    for job in jobs:
+        st, owner = statuses[job["id"]], accounts[job["account"]]
+        last = max(st, default=0)
+        done_by[job["id"]] = bool(st) and st[last] == "COMPLETE" and \
+            has_done_marker(job["account"], f"{owner}/{job['slug']}-p{last}")
+    finished = {j for j, d in done_by.items() if d}
+    losers = race_losers(jobs, statuses, done_by, accounts, dry)
     failures = 0
     for job in jobs:
         owner, st, t = accounts[job["account"]], statuses[job["id"]], titles_for(job["id"])
-        last = max(st, default=0)
-        done = bool(st) and st[last] == "COMPLETE" and has_done_marker(job["account"], f"{owner}/{job['slug']}-p{last}")
-        if done:
-            finished.add(job["id"])
+        done = done_by[job["id"]]
+        if job["id"] in losers:
+            print(f"{job['id']}: skip (lost race '{job['race']}')")
+            continue
         retried = {p for p in st if (t["retry"] % p) in titles}
         announced = t["finished"] in titles if done else t["gave_up"] in titles
         dec = decide(enabled=job.get("enabled", True),
@@ -165,6 +189,30 @@ def tick(queue_path: Path, dry: bool) -> int:
             failures += 1
             open_issue(f"{ISSUE_PREFIX} {job['id']} runner error", f"```\n{e}\n```", dry)
     return 1 if failures else 0
+
+
+def race_losers(jobs: list[dict], statuses: dict, done_by: dict, accounts: dict, dry: bool) -> set[str]:
+    """Jobs that lost their race. Their still-queued part is deleted so it never takes a GPU."""
+    groups: dict[str, list[dict]] = {}
+    for j in jobs:
+        if j.get("race") and j.get("enabled", True):
+            groups.setdefault(j["race"], []).append(j)
+    losers = set()
+    for name, members in groups.items():
+        leader = race_leaders([m["id"] for m in members], statuses, done_by)
+        if leader is None:
+            continue
+        for m in members:
+            if m["id"] == leader:
+                continue
+            losers.add(m["id"])
+            st = statuses[m["id"]]
+            if st and st[max(st)] == "QUEUED":
+                ref = f"{accounts[m['account']]}/{m['slug']}-p{max(st)}"
+                print(f"race '{name}': {leader} started first; deleting queued {ref}")
+                if not dry:
+                    delete_kernel(m["account"], ref)
+    return losers
 
 
 def act(job: dict, owner: str, dec, t: dict, busy: dict, dry: bool) -> int:

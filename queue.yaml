@@ -17,12 +17,15 @@ defaults: &defaults
   max_hours: 11.0
 
 jobs:
-  # Runner smoke test: 3 tiny epochs, forced to one epoch per part, so it
-  # exercises launch -> time guard -> next part -> resume -> DONE -> issue.
-  - <<: *defaults
-    id: smoke-resume
-    account: A            # A: 0/30 GPU h used, single-T4 starts at once; P's GPU queue is blocked
-    slug: aether-runner-smoke3
+  # Runner smoke test, raced on all 3 accounts: the copy that gets a GPU first
+  # wins, the others' queued parts are deleted. 3 tiny epochs, one per part:
+  # launch -> time guard -> next part -> resume -> DONE -> issue.
+  - &smoke
+    <<: *defaults
+    id: smoke-A
+    race: smoke
+    account: A
+    slug: aether-runner-smoke3          # already queued since 16:30 UTC
     commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b      # paper-fixes: resume fix + time guard
     max_parts: 4
     max_hours: 0.01
@@ -30,3 +33,11 @@ jobs:
       --split-key official --epochs 3 --batch-size 4 --num-workers 2
       --limit-train 48 --limit-val 16 --amp fp16 --selection-metric best_iou --seed 0
     enabled: true
+  - <<: *smoke
+    id: smoke-P
+    account: P
+    slug: aether-runner-smoke-race
+  - <<: *smoke
+    id: smoke-K
+    account: K
+    slug: aether-runner-smoke-race

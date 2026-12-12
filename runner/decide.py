@@ -69,3 +69,23 @@ def decide(*, enabled: bool, deps_done: bool, max_parts: int,
             return Decision(Action.SKIP, n, "next part waits: account busy")
         return Decision(Action.LAUNCH, n + 1, f"part {n} stopped at the time guard")
     return Decision(Action.WAIT, n, f"unknown status {st}")
+
+
+STARTED_STATES = {"RUNNING", "COMPLETE", "ERROR"}
+
+
+def race_leaders(members: list[str], statuses: dict[str, dict[int, str]],
+                 done: dict[str, bool]) -> str | None:
+    """First job (queue order) of a race group that is done, else that has started.
+
+    A race submits the same job on several accounts and keeps only the copy that
+    gets a GPU first. Returns None while every copy is still queued.
+    """
+    for jid in members:
+        if done.get(jid):
+            return jid
+    for jid in members:
+        st = statuses.get(jid, {})
+        if any(s in STARTED_STATES for s in st.values()):
+            return jid
+    return None

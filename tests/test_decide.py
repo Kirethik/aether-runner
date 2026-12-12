@@ -51,3 +51,22 @@ def test_out_of_parts_gives_up():
 
 def test_next_part_waits_when_account_busy():
     assert d(statuses={1: "COMPLETE"}, account_busy=True).action is Action.SKIP
+
+
+from runner.decide import race_leaders  # noqa: E402
+
+M = ["s-A", "s-P", "s-K"]
+
+
+def test_race_has_no_leader_while_all_queued():
+    assert race_leaders(M, {m: {1: "QUEUED"} for m in M}, {}) is None
+
+
+def test_race_leader_is_first_started():
+    st = {"s-A": {1: "QUEUED"}, "s-P": {1: "RUNNING"}, "s-K": {1: "QUEUED"}}
+    assert race_leaders(M, st, {}) == "s-P"
+
+
+def test_race_leader_prefers_done():
+    st = {"s-A": {1: "RUNNING"}, "s-P": {2: "COMPLETE"}, "s-K": {}}
+    assert race_leaders(M, st, {"s-P": True}) == "s-P"
