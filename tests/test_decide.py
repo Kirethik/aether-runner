@@ -1,0 +1,53 @@
+from runner.decide import Action, decide
+
+BASE = dict(enabled=True, deps_done=True, max_parts=3, statuses={}, done=False,
+            retried=set(), announced=False, account_busy=False)
+
+
+def d(**kw):
+    return decide(**{**BASE, **kw})
+
+
+def test_disabled_job_is_skipped():
+    assert d(enabled=False).action is Action.SKIP
+
+
+def test_new_job_launches_part_one():
+    r = d()
+    assert (r.action, r.part) == (Action.LAUNCH, 1)
+
+
+def test_new_job_waits_for_dependencies_and_busy_account():
+    assert d(deps_done=False).action is Action.SKIP
+    assert d(account_busy=True).action is Action.SKIP
+
+
+def test_running_part_waits():
+    assert d(statuses={1: "RUNNING"}).action is Action.WAIT
+    assert d(statuses={1: "COMPLETE", 2: "QUEUED"}).action is Action.WAIT
+
+
+def test_completed_part_without_done_launches_next():
+    r = d(statuses={1: "COMPLETE"})
+    assert (r.action, r.part) == (Action.LAUNCH, 2)
+
+
+def test_done_marker_finishes_once():
+    assert d(statuses={2: "COMPLETE"}, done=True).action is Action.FINISHED
+    assert d(statuses={2: "COMPLETE"}, done=True, announced=True).action is Action.SKIP
+
+
+def test_failure_is_retried_once_then_given_up():
+    r = d(statuses={1: "COMPLETE", 2: "ERROR"})
+    assert (r.action, r.part) == (Action.RETRY, 2)
+    r = d(statuses={1: "COMPLETE", 2: "ERROR"}, retried={2})
+    assert (r.action, r.part) == (Action.GIVE_UP, 2)
+    assert d(statuses={2: "ERROR"}, retried={2}, announced=True).action is Action.SKIP
+
+
+def test_out_of_parts_gives_up():
+    assert d(statuses={3: "COMPLETE"}).action is Action.GIVE_UP
+
+
+def test_next_part_waits_when_account_busy():
+    assert d(statuses={1: "COMPLETE"}, account_busy=True).action is Action.SKIP

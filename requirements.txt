@@ -1,0 +1,2 @@
+kaggle>=1.7
+pyyaml>=6.0

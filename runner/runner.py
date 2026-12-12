@@ -1,0 +1,195 @@
+"""One runner tick: read queue.yaml, ask Kaggle and GitHub, act, report.
+
+Run by .github/workflows/runner.yml on a schedule, so nothing depends on a
+laptop. Tokens come from env vars KAGGLE_TOKEN_<ACCOUNT> (Actions secrets) and
+are only passed to the Kaggle CLI's environment, never printed.
+
+    python -m runner.runner tick [--dry-run]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import yaml
+
+from runner.decide import RUNNING_STATES, Action, decide
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = Path(__file__).with_name("part_template.py")
+ISSUE_PREFIX = "[aether-runner]"
+STATUS_RE = re.compile(r'has status "(?:KernelWorkerStatus\.)?([A-Z_]+)"')
+
+
+# ------------------------------------------------------------- Kaggle I/O --
+def kaggle(account: str, *args: str, cwd: str | None = None) -> subprocess.CompletedProcess:
+    token = os.environ.get(f"KAGGLE_TOKEN_{account}")
+    if not token:
+        raise SystemExit(f"missing secret KAGGLE_TOKEN_{account}")
+    env = {**os.environ, "KAGGLE_API_TOKEN": token.strip()}
+    return subprocess.run(["kaggle", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+
+
+def part_status(account: str, ref: str) -> str | None:
+    """Kaggle status of a notebook, or None if it does not exist yet."""
+    r = kaggle(account, "kernels", "status", ref)
+    m = STATUS_RE.search(r.stdout + r.stderr)
+    return m.group(1) if m else None
+
+
+def has_done_marker(account: str, ref: str) -> bool:
+    with tempfile.TemporaryDirectory() as d:
+        kaggle(account, "kernels", "output", ref, "-p", d, "--file-pattern", r"(^|/)DONE$", "-q")
+        return any(p.name == "DONE" for p in Path(d).rglob("DONE"))
+
+
+def log_tail(account: str, ref: str, lines: int = 50) -> str:
+    with tempfile.TemporaryDirectory() as d:
+        kaggle(account, "kernels", "output", ref, "-p", d, "--file-pattern", r"\.log$", "-q")
+        logs = sorted(Path(d).rglob("*.log"))
+        if not logs:
+            return "(no log available)"
+        text = logs[0].read_text(errors="replace")
+        try:  # Kaggle's kernel log is a JSON list of stream records
+            text = "".join(rec.get("data", "") for rec in json.loads(text))
+        except (ValueError, AttributeError):
+            pass
+        return "\n".join(text.splitlines()[-lines:])
+
+
+def push_part(job: dict, owner: str, part: int) -> str:
+    slug = f"{job['slug']}-p{part}"
+    cfg = {"name": job["id"], "part": part, "repo": job["repo"], "commit": job["commit"],
+           "train_args": job["train_args"], "max_hours": job.get("max_hours", 11.0),
+           "dataset_marker": job.get("dataset_marker", "aether_nepal")}
+    kernel_sources = list(job.get("kernel_sources", []))
+    if part > 1:
+        kernel_sources.append(f"{owner}/{job['slug']}-p{part - 1}")
+    meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "run.py", "language": "python",
+            "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
+            "machine_shape": "NvidiaTeslaT4", "dataset_sources": job.get("dataset_sources", []),
+            "kernel_sources": kernel_sources, "competition_sources": [], "model_sources": []}
+    with tempfile.TemporaryDirectory() as d:
+        code = TEMPLATE.read_text().replace("__CFG__", json.dumps(cfg))
+        Path(d, "run.py").write_text(code)
+        Path(d, "kernel-metadata.json").write_text(json.dumps(meta, indent=1))
+        r = kaggle(job["account"], "kernels", "push", "-p", d)
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode != 0 or "error" in out.lower():
+        raise RuntimeError(f"push {owner}/{slug} failed: {out[-500:]}")
+    return f"{owner}/{slug}"
+
+
+# ------------------------------------------------------------- GitHub I/O --
+def gh(*args: str) -> str:
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])} failed: {r.stderr.strip()[-300:]}")
+    return r.stdout
+
+
+def issue_titles() -> set[str]:
+    out = gh("issue", "list", "--state", "all", "--limit", "500", "--json", "title")
+    return {i["title"] for i in json.loads(out)}
+
+
+def open_issue(title: str, body: str, dry: bool) -> None:
+    print(f"ISSUE: {title}")
+    if not dry:
+        gh("issue", "create", "--title", title, "--body", body)
+
+
+def titles_for(job_id: str) -> dict[str, str]:
+    p = f"{ISSUE_PREFIX} {job_id}"
+    return {"finished": f"{p} finished", "gave_up": f"{p} needs attention",
+            "retry": f"{p} part %d failed, retried"}
+
+
+# ------------------------------------------------------------------- tick --
+def load_queue(path: Path) -> tuple[dict, list[dict]]:
+    q = yaml.safe_load(path.read_text())
+    return q["accounts"], q.get("jobs", [])
+
+
+def survey(jobs: list[dict], accounts: dict) -> dict[str, dict[int, str]]:
+    statuses = {}
+    for job in jobs:
+        owner, st = accounts[job["account"]], {}
+        if job.get("enabled", True):
+            for p in range(1, job.get("max_parts", 3) + 1):
+                s = part_status(job["account"], f"{owner}/{job['slug']}-p{p}")
+                if s is None:
+                    break
+                st[p] = s
+        statuses[job["id"]] = st
+    return statuses
+
+
+def tick(queue_path: Path, dry: bool) -> int:
+    accounts, jobs = load_queue(queue_path)
+    statuses = survey(jobs, accounts)
+    titles = issue_titles()
+    busy = {a: False for a in accounts}
+    for j in jobs:
+        st = statuses[j["id"]]
+        if st and st[max(st)] in RUNNING_STATES:
+            busy[j["account"]] = True
+    finished = set()
+    failures = 0
+    for job in jobs:
+        owner, st, t = accounts[job["account"]], statuses[job["id"]], titles_for(job["id"])
+        last = max(st, default=0)
+        done = bool(st) and st[last] == "COMPLETE" and has_done_marker(job["account"], f"{owner}/{job['slug']}-p{last}")
+        if done:
+            finished.add(job["id"])
+        retried = {p for p in st if (t["retry"] % p) in titles}
+        announced = t["finished"] in titles if done else t["gave_up"] in titles
+        dec = decide(enabled=job.get("enabled", True),
+                     deps_done=all(dep in finished for dep in job.get("depends_on", [])),
+                     max_parts=job.get("max_parts", 3), statuses=st, done=done, retried=retried,
+                     announced=announced, account_busy=busy[job["account"]])
+        print(f"{job['id']}: {dec.action.value} part {dec.part} ({dec.reason})")
+        try:
+            failures += act(job, owner, dec, t, busy, dry)
+        except RuntimeError as e:
+            failures += 1
+            open_issue(f"{ISSUE_PREFIX} {job['id']} runner error", f"```\n{e}\n```", dry)
+    return 1 if failures else 0
+
+
+def act(job: dict, owner: str, dec, t: dict, busy: dict, dry: bool) -> int:
+    ref = f"{owner}/{job['slug']}-p{dec.part}"
+    if dec.action in (Action.LAUNCH, Action.RETRY):
+        if dec.action is Action.RETRY:
+            open_issue(t["retry"] % dec.part,
+                       f"`{ref}` ended with an error; retrying once.\n\n```\n{log_tail(job['account'], ref)}\n```", dry)
+        if not dry:
+            print("pushed", push_part(job, owner, dec.part))
+        busy[job["account"]] = True
+    elif dec.action is Action.FINISHED:
+        open_issue(t["finished"], f"`{job['id']}` wrote DONE in `{ref}`. Checkpoints are in that notebook's output "
+                                  f"(`ck_{job['id']}/best.pt`).", dry)
+    elif dec.action is Action.GIVE_UP:
+        open_issue(t["gave_up"], f"{dec.reason}.\n\n```\n{log_tail(job['account'], ref)}\n```", dry)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["tick"])
+    ap.add_argument("--queue", type=Path, default=ROOT / "queue.yaml")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    return tick(a.queue, a.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

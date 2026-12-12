@@ -1,0 +1,32 @@
+# aether-runner queue. A job runs only when it is listed here with enabled: true.
+# Add a job only after the run has been approved. Each part is one Kaggle
+# session (<12 h); the runner launches the next part when the previous one
+# stops at the time guard, and opens a GitHub issue when DONE appears or
+# something needs a human.
+
+accounts:            # account key -> Kaggle username; token = secret KAGGLE_TOKEN_<key>
+  P: pr4neeth
+  A: browneyeskirethik
+  K: kapilkannaa
+
+defaults: &defaults
+  repo: https://github.com/Praneeth1-O-1/AETHER.git
+  dataset_sources: [kirethikb/aether-real-cloud-multimodal-eo]
+  kernel_sources: [pr4neeth/aether-v2-pipeline-checks]     # manifest caches: skips the 42-min scan
+  dataset_marker: aether_nepal
+  max_hours: 11.0
+
+jobs:
+  # Runner smoke test: 3 tiny epochs, forced to one epoch per part, so it
+  # exercises launch -> time guard -> next part -> resume -> DONE -> issue.
+  - <<: *defaults
+    id: smoke-resume
+    account: A
+    slug: aether-runner-smoke
+    commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b      # paper-fixes: resume fix + time guard
+    max_parts: 4
+    max_hours: 0.01
+    train_args: >-
+      --split-key official --epochs 3 --batch-size 4 --num-workers 2
+      --limit-train 48 --limit-val 16 --amp fp16 --selection-metric best_iou --seed 0
+    enabled: true
