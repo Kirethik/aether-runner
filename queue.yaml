@@ -22,7 +22,7 @@ jobs:
   - <<: *defaults
     id: smoke-resume
     account: P            # moved from A: A's GPU session sat QUEUED for 2+ h
-    slug: aether-runner-smoke
+    slug: aether-runner-smoke2   # smoke (v1) is stuck in the T4 x2 queue
     commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b      # paper-fixes: resume fix + time guard
     max_parts: 4
     max_hours: 0.01

@@ -25,6 +25,9 @@ from runner.decide import RUNNING_STATES, Action, decide
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path(__file__).with_name("part_template.py")
 ISSUE_PREFIX = "[aether-runner]"
+# "NvidiaTeslaP100" is currently served as a single T4 and starts at once; "NvidiaTeslaT4"
+# means T4 x2, which sat QUEUED for 3+ h on 2026-12-12. AETHER uses one GPU.
+DEFAULT_MACHINE = "NvidiaTeslaP100"
 STATUS_RE = re.compile(r'has status "(?:KernelWorkerStatus\.)?([A-Z_]+)"')
 
 
@@ -74,7 +77,7 @@ def push_part(job: dict, owner: str, part: int) -> str:
         kernel_sources.append(f"{owner}/{job['slug']}-p{part - 1}")
     meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
-            "machine_shape": "NvidiaTeslaT4", "dataset_sources": job.get("dataset_sources", []),
+            "machine_shape": job.get("machine_shape", DEFAULT_MACHINE), "dataset_sources": job.get("dataset_sources", []),
             "kernel_sources": kernel_sources, "competition_sources": [], "model_sources": []}
     with tempfile.TemporaryDirectory() as d:
         code = TEMPLATE.read_text().replace("__CFG__", json.dumps(cfg))
