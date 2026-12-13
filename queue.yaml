@@ -67,9 +67,10 @@ jobs:
       --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
       --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
       --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
-    enabled: true
+    enabled: false           # lost the race to e5-s0-P (P started at once); queued p1 deleted 2026-12-13
   - <<: *e5
-    id: e5-s0-P              # same run on pr4neeth; the runner deletes whichever copy is still queued
+    id: e5-s0-P
+    enabled: true              # same run on pr4neeth; the runner deletes whichever copy is still queued
     account: P
     race: e5-s0
   # E5d = E5 with effective optical dropout 0.5 (flag 0.67, because the dataset
