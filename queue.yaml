@@ -41,6 +41,6 @@ jobs:
   - <<: *smoke
     id: smoke-K
     account: K
-    slug: aether-runner-smoke-k2   # fresh full run: P's account gets no GPU (plain probe queued 4+ min at 01:15)
-    enabled: true
+    slug: aether-runner-smoke-k2
+    enabled: false           # P's copy got further (part 2 resumed OK); K stopped after part 1
     race: null               # independent of the race: P already 'won' it but gets no GPU
