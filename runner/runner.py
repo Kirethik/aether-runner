@@ -25,9 +25,10 @@ from runner.decide import RUNNING_STATES, Action, decide, race_leaders
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path(__file__).with_name("part_template.py")
 ISSUE_PREFIX = "[aether-runner]"
-# "NvidiaTeslaP100" is currently served as a single T4 and starts at once; "NvidiaTeslaT4"
-# means T4 x2, which sat QUEUED for 3+ h on 2026-12-12. AETHER uses one GPU.
-DEFAULT_MACHINE = "NvidiaTeslaP100"
+# Kaggle's only GPU is now "NvidiaTeslaT4" (= GPU T4 x2). P100 is retired and
+# silently falls back to T4 x2 (kaggle CLI _RETIRED_ACCELERATORS), so request
+# T4 x2 explicitly. AETHER trains on one of the two GPUs.
+DEFAULT_MACHINE = "NvidiaTeslaT4"
 # Manifest caches are private per account (pr4neeth's notebook cannot be
 # attached by A or K), so each account has its own copy.
 CACHES = {
