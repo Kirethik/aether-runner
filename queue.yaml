@@ -50,3 +50,32 @@ jobs:
     slug: aether-runner-smoke-k3
     enabled: false           # part 1 died at ~18 min with an empty log (cause unknown); paused
     race: null
+
+  # ---- Week 1 (approved 2026-12-13) ----
+  # E5 = E4 recipe (official split, 45 ep, bs 12, drop 0.5/0.5/0.5, clDice 0.5,
+  # full-res 16) + road/building loss weight 1.0 + pos-weight x0.5 + resume fix.
+  - &e5
+    <<: *defaults
+    id: e5-s0
+    account: A
+    slug: aether-e5-s0
+    commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b
+    max_parts: 3             # ~15 h -> 2 parts; one spare
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+    enabled: true
+  # E5d = E5 with effective optical dropout 0.5 (flag 0.67, because the dataset
+  # restores one imaging sensor when optical and SAR are both drawn).
+  - <<: *e5
+    id: e5d-s0
+    account: K
+    slug: aether-e5d-s0
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.67 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+    enabled: true
