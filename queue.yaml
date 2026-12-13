@@ -48,5 +48,5 @@ jobs:
     id: smoke-K3             # tests the no-attached-dataset parts (in-session download)
     account: K
     slug: aether-runner-smoke-k3
-    enabled: true
+    enabled: false           # part 1 died at ~18 min with an empty log (cause unknown); paused
     race: null
