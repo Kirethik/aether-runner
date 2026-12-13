@@ -1,0 +1,52 @@
+name: heartbeat
+
+# GitHub's cron never fired for this repo (0 scheduled runs, 2026-12-12/13),
+# so the runner keeps itself alive: one job ticks every 15 min for ~5h40m
+# (jobs are capped at 6 h), then dispatches a fresh copy of this workflow.
+# workflow_dispatch is the one event GITHUB_TOKEN is allowed to trigger.
+# Public repo: Actions minutes are free.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 */6 * * *"     # restarts the chain if it ever breaks (if cron works)
+
+concurrency:
+  group: heartbeat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt pytest
+      - run: python -m pytest -q tests
+      - name: tick every 15 min for ~5h40m
+        env:
+          KAGGLE_TOKEN_P: ${{ secrets.KAGGLE_TOKEN_P }}
+          KAGGLE_TOKEN_A: ${{ secrets.KAGGLE_TOKEN_A }}
+          KAGGLE_TOKEN_K: ${{ secrets.KAGGLE_TOKEN_K }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          end=$(( $(date +%s) + 340*60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            git pull -q --ff-only || true          # pick up queue.yaml changes
+            echo "=== tick $(date -u +%FT%TZ)"
+            python -m runner.runner tick || echo "tick reported a problem (see above)"
+            sleep 900
+          done
+      - name: hand over to a fresh run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run heartbeat.yml --ref main

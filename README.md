@@ -24,7 +24,8 @@ last log lines.
 - `runner/decide.py` — pure decision logic (unit-tested in `tests/`).
 - `runner/runner.py` — Kaggle CLI + `gh` I/O; stateless (re-reads Kaggle and issues every tick).
 - `runner/part_template.py` — the script each Kaggle part runs.
-- `.github/workflows/runner.yml` — hourly at :17, on queue changes, or manually ("Run workflow").
+- `.github/workflows/heartbeat.yml` — ticks every 15 min in a self-renewing ~6 h job (GitHub's cron never fired here). **To pause everything:** `gh workflow disable heartbeat.yml`; to resume: `gh workflow enable heartbeat.yml && gh workflow run heartbeat.yml`.
+- `.github/workflows/runner.yml` — one immediate tick when `queue.yaml` changes, or manually.
 
 ## Secrets
 `KAGGLE_TOKEN_P` (pr4neeth), `KAGGLE_TOKEN_A` (browneyeskirethik),

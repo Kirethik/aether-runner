@@ -1,11 +1,8 @@
 name: runner
 
-# Hourly is plenty for 15-19 h runs and keeps a private repo well inside the
-# free 2,000 Actions minutes/month (~1 min per tick).
+# One immediate tick when queue.yaml changes or on demand. Regular ticks
+# come from heartbeat.yml (GitHub's cron never fired for this repo).
 on:
-  schedule:
-    - cron: "17 * * * *"
-    - cron: "47 * * * *"   # second slot: GitHub silently drops some scheduled runs
   workflow_dispatch:
   push:
     branches: [main]
