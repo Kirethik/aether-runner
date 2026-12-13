@@ -57,6 +57,7 @@ jobs:
   - &e5
     <<: *defaults
     id: e5-s0
+    race: e5-s0              # raced with e5-s0-P (A queued 6 h, 2026-12-13): first to start wins
     account: A
     slug: aether-e5-s0
     commit: d328cf3bd2b032f6110fc5697f059dfa0b6cf03b
@@ -67,10 +68,15 @@ jobs:
       --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
       --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
     enabled: true
+  - <<: *e5
+    id: e5-s0-P              # same run on pr4neeth; the runner deletes whichever copy is still queued
+    account: P
+    race: e5-s0
   # E5d = E5 with effective optical dropout 0.5 (flag 0.67, because the dataset
   # restores one imaging sensor when optical and SAR are both drawn).
   - <<: *e5
     id: e5d-s0
+    race: null               # must not inherit E5's race (would make it the "winner")
     account: K
     slug: aether-e5d-s0
     train_args: >-
