@@ -44,7 +44,12 @@ def find_caches():
 
 def find_previous_part():
     """Directory holding the previous part's last.pt (its output is attached as input)."""
-    hits = [p for p in Path("/kaggle/input").rglob("last.pt") if p.parent.name == CK.name]
+    # Fixed-depth globs only: an rglob over /kaggle/input also crawls the 76.5 GB
+    # training dataset and took ~14 min of GPU time per part (2026-12-13).
+    inp = Path("/kaggle/input")
+    patterns = [f"notebooks/*/*/{CK.name}/last.pt", f"*/{CK.name}/last.pt",
+                f"notebooks/*/*/*/{CK.name}/last.pt"]
+    hits = [p for pat in patterns for p in inp.glob(pat)]
     return max(hits, key=lambda p: p.stat().st_mtime).parent if hits else None
 
 
