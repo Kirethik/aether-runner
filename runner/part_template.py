@@ -23,23 +23,81 @@ def sh(cmd, cwd=None, log=None, limit_min=None):
         return 124
 
 
-def find_dataset_root():
-    for d, dirs, _ in os.walk("/kaggle/input"):
-        if CFG["dataset_marker"] in dirs:
-            return d
-    return None
+DL_CHUNK = 256 << 20          # 256 MB ranges, retried individually
+DL_STREAMS = 16               # measured 314 MB/s on a Kaggle T4 VM (2026-12-13)
 
 
-def find_caches():
-    """Manifest caches: a notebook's .manifest_cache folder, or an
-    <owner>/aether-manifest-cache dataset. Without them train.py spends ~42 min
-    scanning 19k tiles, so a missing cache is fatal (see below)."""
-    for d, dirs, files in os.walk("/kaggle/input"):
-        dirs[:] = [x for x in dirs if not x.startswith("aether_")]
-        named = d.endswith(".manifest_cache") or d.endswith("aether-manifest-cache")
-        if named and any(f.startswith("manifest_") and f.endswith(".json") for f in files):
-            return d
-    return None
+def fetch_dataset(slug, dest):
+    """Download a PUBLIC Kaggle dataset inside the session and unzip it.
+
+    Kaggle currently queues GPU batch jobs that attach any dataset for hours,
+    while jobs with no dataset start at once (tested 2026-12-13), so parts
+    attach nothing and pull the 76.5 GB zip here (~4 min) instead."""
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    url = f"https://www.kaggle.com/api/v1/datasets/download/{slug}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-0"}), timeout=60) as r:
+        final, size = r.geturl(), int(r.headers["Content-Range"].split("/")[1])
+    zpath = dest.parent / f"{dest.name}.zip"
+    with open(zpath, "wb") as f:
+        f.truncate(size)
+    t = time.time()
+
+    def get(start):
+        stop = min(start + DL_CHUNK, size) - 1
+        for attempt in range(6):
+            try:
+                req = urllib.request.Request(final, headers={"Range": f"bytes={start}-{stop}"})
+                with urllib.request.urlopen(req, timeout=120) as s, open(zpath, "r+b") as f:
+                    f.seek(start); n = 0
+                    while chunk := s.read(1 << 22):
+                        f.write(chunk); n += len(chunk)
+                if n == stop - start + 1:
+                    return n
+            except Exception as e:  # network blip: retry this range only
+                print(f"range {start} attempt {attempt}: {type(e).__name__}", flush=True)
+            time.sleep(2 ** attempt)
+        raise RuntimeError(f"range {start}-{stop} failed after retries")
+
+    with ThreadPoolExecutor(DL_STREAMS) as ex:
+        got = sum(ex.map(get, range(0, size, DL_CHUNK)))
+    if got != size:
+        raise RuntimeError(f"downloaded {got} of {size} bytes")
+    print(f"DOWNLOADED {size/1e9:.1f} GB in {(time.time()-t)/60:.1f} min", flush=True)
+
+    t = time.time()
+    import zipfile
+    with zipfile.ZipFile(zpath) as z:
+        tops = sorted({n.split("/", 1)[0] for n in z.namelist()})
+    dest.mkdir(parents=True, exist_ok=True)
+    # One plain `unzip` per top-level folder (one per region), 4 at a time.
+    # Subprocesses rather than a process pool: Kaggle runs this file as a
+    # notebook, where pool workers cannot re-import functions from __main__.
+    pending, running, failed = list(tops), [], []
+    while pending or running:
+        while pending and len(running) < (os.cpu_count() or 4):
+            top = pending.pop()
+            running.append((top, subprocess.Popen(["unzip", "-q", "-o", str(zpath), f"{top}*", "-d", str(dest)])))
+        time.sleep(1)
+        for item in [r for r in running if r[1].poll() is not None]:
+            running.remove(item)
+            if item[1].returncode not in (0, 1):     # unzip: 1 = warnings only
+                failed.append(item[0])
+    if failed:
+        raise RuntimeError(f"unzip failed for {failed}")
+    zpath.unlink()
+    print(f"EXTRACTED {len(tops)} top-level entries in {(time.time()-t)/60:.1f} min", flush=True)
+    return dest
+
+
+def fetch_caches(base, files, dest):
+    """Manifest caches (9 MB) from the public runner repo. Without them train.py
+    scans 19k tiles for ~42 min, so a failure here is fatal."""
+    import urllib.request
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in files:
+        urllib.request.urlretrieve(f"{base}/{name}", dest / name)
+    return dest
 
 
 def find_previous_part():
@@ -53,15 +111,19 @@ def find_previous_part():
     return max(hits, key=lambda p: p.stat().st_mtime).parent if hits else None
 
 
-root, caches = find_dataset_root(), find_caches()
-print("PART", CFG["part"], "| DATASET_ROOT", root, "| CACHES", caches, flush=True)
-if root is None:
-    sys.exit("FATAL: dataset not mounted")
-if caches is None:
-    sys.exit("FATAL: manifest caches not mounted -- would waste ~42 min of GPU on a scan")
 import torch
 if not torch.cuda.is_available():
     sys.exit("FATAL: no GPU in this session")
+try:
+    caches = fetch_caches(CFG["cache_base"], CFG["cache_files"], Path("/tmp/manifest_cache"))
+    # Folder must be named after the dataset slug: train.py looks up its cache as
+    # .manifest_cache/manifest_<dataset_root.name>.json (data/dataset.py:260).
+    root = fetch_dataset(CFG["dataset"], Path("/tmp") / CFG["dataset"].split("/")[1])
+except Exception as e:
+    sys.exit(f"FATAL: could not fetch data: {type(e).__name__}: {e}")
+if not (root / CFG["dataset_marker"]).is_dir():
+    sys.exit(f"FATAL: {CFG['dataset_marker']} missing from the downloaded dataset")
+print("PART", CFG["part"], "| DATASET_ROOT", root, "| CACHES", caches, flush=True)
 
 resume = None
 if CFG["part"] > 1:

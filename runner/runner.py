@@ -29,13 +29,16 @@ ISSUE_PREFIX = "[aether-runner]"
 # silently falls back to T4 x2 (kaggle CLI _RETIRED_ACCELERATORS), so request
 # T4 x2 explicitly. AETHER trains on one of the two GPUs.
 DEFAULT_MACHINE = "NvidiaTeslaT4"
-# Manifest caches are private per account (pr4neeth's notebook cannot be
-# attached by A or K), so each account has its own copy.
-CACHES = {
-    "P": ["kernel:pr4neeth/aether-v2-pipeline-checks"],
-    "A": ["dataset:browneyeskirethik/aether-manifest-cache"],
-    "K": ["dataset:kapilkannaa/aether-manifest-cache"],
-}
+# Parts attach NO datasets: Kaggle queues GPU batch jobs that attach any
+# dataset for hours, while jobs without one start at once (tested 2026-12-13).
+# The part downloads the public training dataset itself, and the manifest
+# caches come from this (public) repo. Previous-part checkpoints are attached
+# as notebook outputs, which start at once too.
+CACHE_BASE = "https://raw.githubusercontent.com/Kirethik/aether-runner/main/caches"
+CACHE_FILES = ["manifest_aether-real-cloud-multimodal-eo.json",
+               "class_hist_aether-real-cloud-multimodal-eo.json",
+               "cloud_masks_aether-real-cloud-multimodal-eo.npz",
+               "cloud_masks_aether-real-cloud-multimodal-eo_official.npz"]
 STATUS_RE = re.compile(r'has status "(?:KernelWorkerStatus\.)?([A-Z_]+)"')
 
 
@@ -92,17 +95,14 @@ def push_part(job: dict, owner: str, part: int) -> str:
     slug = f"{job['slug']}-p{part}"
     cfg = {"name": job["id"], "part": part, "repo": job["repo"], "commit": job["commit"],
            "train_args": job["train_args"], "max_hours": job.get("max_hours", 11.0),
+           "dataset": job["dataset_sources"][0], "cache_base": CACHE_BASE, "cache_files": CACHE_FILES,
            "dataset_marker": job.get("dataset_marker", "aether_nepal")}
     kernel_sources = list(job.get("kernel_sources", []))
-    dataset_sources = list(job.get("dataset_sources", []))
-    for src in CACHES.get(job["account"], []):     # each account attaches its own cache copy
-        kind, ref = src.split(":", 1)
-        (kernel_sources if kind == "kernel" else dataset_sources).append(ref)
     if part > 1:
         kernel_sources.append(f"{owner}/{job['slug']}-p{part - 1}")
     meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
-            "machine_shape": job.get("machine_shape", DEFAULT_MACHINE), "dataset_sources": dataset_sources,
+            "machine_shape": job.get("machine_shape", DEFAULT_MACHINE), "dataset_sources": [],
             "kernel_sources": kernel_sources, "competition_sources": [], "model_sources": []}
     with tempfile.TemporaryDirectory() as d:
         code = TEMPLATE.read_text().replace("__CFG__", json.dumps(cfg))

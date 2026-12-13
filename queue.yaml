@@ -12,7 +12,7 @@ accounts:            # account key -> Kaggle username; token = secret KAGGLE_TOK
 defaults: &defaults
   repo: https://github.com/Praneeth1-O-1/AETHER.git
   dataset_sources: [kirethikb/aether-real-cloud-multimodal-eo]
-  # manifest caches are attached per account by the runner (runner.CACHES)
+  # downloaded inside each part, NOT attached (attached datasets queue for hours)
   dataset_marker: aether_nepal
   max_hours: 11.0
 
@@ -34,13 +34,19 @@ jobs:
       --limit-train 48 --limit-val 16 --amp fp16 --selection-metric best_iou --seed 0
     enabled: false           # lost the race; queued copy deleted
   - <<: *smoke
-    id: smoke-P              # race winner (part 1 passed)
-    account: P
+    id: smoke-P              # parts 1-2 passed (resume proven); part 3 is an old-template
+    account: P               # copy still queued -- left alone, nothing more chained
     slug: aether-runner-smoke-race
-    enabled: true
+    enabled: false
   - <<: *smoke
     id: smoke-K
     account: K
     slug: aether-runner-smoke-k2
     enabled: false           # P's copy got further (part 2 resumed OK); K stopped after part 1
     race: null               # independent of the race: P already 'won' it but gets no GPU
+  - <<: *smoke
+    id: smoke-K3             # tests the no-attached-dataset parts (in-session download)
+    account: K
+    slug: aether-runner-smoke-k3
+    enabled: true
+    race: null
