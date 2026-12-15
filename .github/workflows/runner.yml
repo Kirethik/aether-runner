@@ -33,4 +33,5 @@ jobs:
           KAGGLE_TOKEN_P: ${{ secrets.KAGGLE_TOKEN_P }}
           KAGGLE_TOKEN_A: ${{ secrets.KAGGLE_TOKEN_A }}
           KAGGLE_TOKEN_K: ${{ secrets.KAGGLE_TOKEN_K }}
+          KAGGLE_TOKEN_J: ${{ secrets.KAGGLE_TOKEN_J }}
           GH_TOKEN: ${{ github.token }}
