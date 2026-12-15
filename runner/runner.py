@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from runner.decide import RUNNING_STATES, Action, decide, race_leaders
+from runner.decide import RUNNING_STATES, Action, decide, race_leaders, session_hours
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path(__file__).with_name("part_template.py")
@@ -62,6 +62,16 @@ def part_status(account: str, ref: str) -> str | None:
     raise RuntimeError(f"kaggle status {ref}: unexpected output: {out.strip()[-300:]}")
 
 
+def gpu_hours_left(account: str) -> float:
+    """Remaining weekly GPU quota of the account, in hours."""
+    r = kaggle(account, "quota", "--format", "json")
+    try:
+        row = next(q for q in json.loads(r.stdout) if q["resource"] == "GPU")
+        return float(str(row["remaining"]).rstrip("h"))
+    except (ValueError, KeyError, StopIteration, TypeError) as e:
+        raise RuntimeError(f"cannot read GPU quota of account {account}: {(r.stdout + r.stderr).strip()[-300:]}") from e
+
+
 def has_done_marker(account: str, ref: str) -> bool:
     with tempfile.TemporaryDirectory() as d:
         kaggle(account, "kernels", "output", ref, "-p", d, "--file-pattern", r"(^|/)DONE$", "-q")
@@ -88,14 +98,17 @@ def log_tail(account: str, ref: str, lines: int = 50) -> str:
         return "\n".join(text.splitlines()[-lines:])
 
 
-def push_part(job: dict, owner: str, part: int) -> str:
+def push_part(job: dict, owner: str, part: int, max_hours: float) -> str:
     slug = f"{job['slug']}-p{part}"
-    cfg = {"name": job["id"], "part": part, "repo": job["repo"], "commit": job["commit"],
-           "train_args": job["train_args"], "max_hours": job.get("max_hours", 11.0),
-           "dataset_marker": job.get("dataset_marker", "aether_nepal")}
+    cfg = {"name": job["id"], "part": part, "repo": job.get("repo"), "commit": job.get("commit"),
+           "train_args": job["train_args"], "max_hours": max_hours,
+           "dataset_marker": job.get("dataset_marker", "aether_nepal"),
+           **{k: job[k] for k in ("code_dataset", "dataset_root", "extra_roots") if k in job}}
     kernel_sources = list(job.get("kernel_sources", []))
     dataset_sources = list(job.get("dataset_sources", []))
-    for src in CACHES.get(job["account"], []):     # each account attaches its own cache copy
+    if job.get("code_dataset"):                    # private per-account bundle; holds the caches too
+        dataset_sources.append(f"{owner}/{job['code_dataset']}")
+    for src in [] if job.get("code_dataset") else CACHES.get(job["account"], []):
         kind, ref = src.split(":", 1)
         (kernel_sources if kind == "kernel" else dataset_sources).append(ref)
     if part > 1:
@@ -230,11 +243,16 @@ def race_losers(jobs: list[dict], statuses: dict, done_by: dict, accounts: dict,
 def act(job: dict, owner: str, dec, t: dict, busy: dict, dry: bool) -> int:
     ref = f"{owner}/{job['slug']}-p{dec.part}"
     if dec.action in (Action.LAUNCH, Action.RETRY):
+        left = gpu_hours_left(job["account"])
+        hours = session_hours(job.get("max_hours", 11.0), left)
+        if hours is None:
+            print(f"{job['id']}: waits for the weekly quota reset ({left:.1f} GPU-h left)")
+            return 0
         if dec.action is Action.RETRY:
             open_issue(t["retry"] % dec.part,
                        f"`{ref}` ended with an error; retrying once.\n\n```\n{log_tail(job['account'], ref)}\n```", dry)
         if not dry:
-            print("pushed", push_part(job, owner, dec.part))
+            print("pushed", push_part(job, owner, dec.part, hours))
         busy[job["account"]] = True
     elif dec.action is Action.FINISHED:
         open_issue(t["finished"], f"`{job['id']}` wrote DONE in `{ref}`. Checkpoints are in that notebook's output "

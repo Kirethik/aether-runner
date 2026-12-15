@@ -86,3 +86,56 @@ jobs:
       --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
       --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
     enabled: true
+
+  # ---- Group D: CROMA (approved 2026-12-15, seed 0) ----
+  # E5 recipe on archive + real-cloud add-on; code, weights and caches come from each
+  # account's private aether-groupd-code dataset.
+  - &groupd
+    id: c1-s0                # frozen CROMA side branch
+    account: A
+    slug: aether-c1-s0
+    code_dataset: aether-groupd-code
+    dataset_sources: [kirethikb/aether-real-cloud-multimodal-eo, kirethikb/aether-real-cloud-addon]
+    dataset_root: /kaggle/input/datasets/kirethikb/aether-real-cloud-multimodal-eo
+    extra_roots: [/kaggle/input/datasets/kirethikb/aether-real-cloud-addon]
+    dataset_marker: aether_nepal
+    max_hours: 11.0
+    max_parts: 6             # spare parts: sessions are shortened to fit the weekly quota
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+      --croma side --croma-weights {BUNDLE}/weights/croma_base_s1_encoder.pt
+    enabled: true
+  - <<: *groupd
+    id: c2-s0                # frozen CROMA replaces the ResNet radar encoder
+    account: P
+    slug: aether-c2-s0
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+      --croma replace --croma-weights {BUNDLE}/weights/croma_base_s1_encoder.pt
+  - <<: *groupd
+    id: c3-s0                # CROMA on each of the 4 seasons + seasonal ResNet
+    account: K
+    slug: aether-c3-s0
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+      --sar-mode seasonal_lia --croma seasonal_side
+      --croma-weights {BUNDLE}/weights/croma_base_s1_encoder.pt
+  - <<: *groupd
+    id: cr-s0                # control: C1 with a random-weight ViT
+    account: A
+    slug: aether-cr-s0
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+      --croma side --croma-random

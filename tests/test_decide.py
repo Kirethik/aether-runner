@@ -1,4 +1,4 @@
-from runner.decide import Action, decide
+from runner.decide import Action, decide, session_hours
 
 BASE = dict(enabled=True, deps_done=True, max_parts=3, statuses={}, done=False,
             retried=set(), announced=False, account_busy=False)
@@ -70,3 +70,15 @@ def test_race_leader_is_first_started():
 def test_race_leader_prefers_done():
     st = {"s-A": {1: "RUNNING"}, "s-P": {2: "COMPLETE"}, "s-K": {}}
     assert race_leaders(M, st, {"s-P": True}) == "s-P"
+
+
+def test_session_is_full_length_when_quota_allows():
+    assert session_hours(11.0, 30.0) == 11.0
+
+
+def test_session_is_shortened_to_fit_remaining_quota():
+    assert session_hours(11.0, 5.5) == 5.0
+
+
+def test_no_session_when_too_little_quota_is_left():
+    assert session_hours(11.0, 2.4) is None

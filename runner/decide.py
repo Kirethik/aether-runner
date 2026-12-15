@@ -71,6 +71,18 @@ def decide(*, enabled: bool, deps_done: bool, max_parts: int,
     return Decision(Action.WAIT, n, f"unknown status {st}")
 
 
+MIN_SESSION_H = 2.0      # a shorter session is mostly start-up cost
+QUOTA_MARGIN_H = 0.5     # stop cleanly before Kaggle kills the session (its output would be lost)
+
+
+def session_hours(wanted: float, remaining: float) -> float | None:
+    """Time guard for a new part given the account's GPU quota; None = wait for the weekly reset."""
+    if wanted + QUOTA_MARGIN_H <= remaining:
+        return wanted
+    hours = remaining - QUOTA_MARGIN_H
+    return round(hours, 2) if hours >= MIN_SESSION_H else None
+
+
 STARTED_STATES = {"RUNNING", "COMPLETE", "ERROR"}
 
 
