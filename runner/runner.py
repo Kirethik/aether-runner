@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -98,7 +99,52 @@ def log_tail(account: str, ref: str, lines: int = 50) -> str:
         return "\n".join(text.splitlines()[-lines:])
 
 
-def push_part(job: dict, owner: str, part: int, max_hours: float) -> str:
+def dataset_status(account: str, ref: str) -> str | None:
+    """'ready', 'pending', ... or None if the account has no such dataset."""
+    r = kaggle(account, "datasets", "status", ref)
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode == 0 and out:
+        return out.splitlines()[-1].strip().lower()
+    if re.search(r"40[34] Client Error|not found", out, re.I):
+        return None
+    raise RuntimeError(f"kaggle dataset status {ref}: unexpected output: {out[-300:]}")
+
+
+def checkpoint_dataset(job: dict, part: int) -> str:
+    return f"{job['slug']}-p{part}-ckpt"
+
+
+def copy_checkpoint(job: dict, part: int, src: str, dst: str, accounts: dict) -> bool:
+    """Copy a part's checkpoint from account src to a private dataset of account dst.
+
+    A private notebook's output cannot be attached by another account. Returns
+    True once the dataset is ready; False = still processing, look again next tick.
+    """
+    ref = f"{accounts[dst]}/{checkpoint_dataset(job, part)}"
+    status = dataset_status(dst, ref)
+    if status is not None:
+        return status == "ready"
+    with tempfile.TemporaryDirectory() as d:
+        got, up = Path(d, "got"), Path(d, "up")
+        up.mkdir()
+        kaggle(src, "kernels", "output", f"{accounts[src]}/{job['slug']}-p{part}", "-p", str(got), "--file-pattern",
+               r"(^|/)ck_[^/]+/(last\.pt|best\.pt|history\.csv|config\.json)$", "-q")
+        for f in got.glob("ck_*/*"):
+            shutil.move(f, up / f.name)
+        if not (up / "last.pt").is_file() or not (up / "best.pt").is_file():
+            raise RuntimeError(f"checkpoint of {job['slug']}-p{part} could not be downloaded from account {src}")
+        title = checkpoint_dataset(job, part)
+        (up / "dataset-metadata.json").write_text(
+            json.dumps({"title": title, "id": ref, "licenses": [{"name": "other"}]}))
+        r = kaggle(dst, "datasets", "create", "-p", str(up), "-q", "-t")      # private by default
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode != 0 or "error" in out.lower():
+        raise RuntimeError(f"creating {ref} failed: {out[-300:]}")
+    print(f"{job['id']}: copied the part {part} checkpoint to {ref}")
+    return False
+
+
+def push_part(job: dict, owner: str, part: int, max_hours: float, resume_dataset: str | None = None) -> str:
     slug = f"{job['slug']}-p{part}"
     cfg = {"name": job["id"], "part": part, "repo": job.get("repo"), "commit": job.get("commit"),
            "train_args": job["train_args"], "max_hours": max_hours,
@@ -111,7 +157,10 @@ def push_part(job: dict, owner: str, part: int, max_hours: float) -> str:
     for src in [] if job.get("code_dataset") else CACHES.get(job["account"], []):
         kind, ref = src.split(":", 1)
         (kernel_sources if kind == "kernel" else dataset_sources).append(ref)
-    if part > 1:
+    if resume_dataset:
+        cfg["resume_dataset"] = resume_dataset
+        dataset_sources.append(f"{owner}/{resume_dataset}")
+    elif part > 1:
         kernel_sources.append(f"{owner}/{job['slug']}-p{part - 1}")
     meta = {"id": f"{owner}/{slug}", "title": slug, "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
@@ -159,27 +208,35 @@ def load_queue(path: Path) -> tuple[dict, list[dict]]:
     return q["accounts"], q.get("jobs", [])
 
 
-def survey(jobs: list[dict], accounts: dict) -> dict[str, dict[int, str]]:
-    statuses = {}
+def survey(jobs: list[dict], accounts: dict) -> tuple[dict[str, dict[int, str]], dict[str, dict[int, str]]]:
+    """(part statuses, account key each part ran on), per job id."""
+    statuses, hosts = {}, {}
     for job in jobs:
-        owner, st = accounts[job["account"]], {}
+        st, host = {}, {}
+        # Fallback first: a part that failed on the main account may have been retried there.
+        keys = [k for k in (job.get("fallback_account"), job["account"]) if k]
         if job.get("enabled", True):
             for p in range(1, job.get("max_parts", 3) + 1):
-                s = part_status(job["account"], f"{owner}/{job['slug']}-p{p}")
-                if s is None:
+                for key in keys:
+                    s = part_status(key, f"{accounts[key]}/{job['slug']}-p{p}")
+                    if s is not None:
+                        st[p], host[p] = s, key
+                        break
+                if p not in st:
                     break
-                st[p] = s
-        statuses[job["id"]] = st
-    return statuses
+        statuses[job["id"]], hosts[job["id"]] = st, host
+    return statuses, hosts
 
 
 def tick(queue_path: Path, dry: bool) -> int:
     accounts, jobs = load_queue(queue_path)
     try:
-        statuses = survey(jobs, accounts)
+        statuses, hosts = survey(jobs, accounts)
     except RuntimeError as e:   # cannot see Kaggle reliably: do nothing this tick
         print(f"survey failed, no action this tick: {e}")
         return 1
+    # From here on a job's account is the one its latest part ran on.
+    jobs = [{**j, "account": hosts[j["id"]].get(max(hosts[j["id"]], default=0), j["account"])} for j in jobs]
     titles = issue_titles()
     busy = {a: False for a in accounts}
     for j in jobs:
@@ -196,7 +253,7 @@ def tick(queue_path: Path, dry: bool) -> int:
     losers = race_losers(jobs, statuses, done_by, accounts, dry)
     failures = 0
     for job in jobs:
-        owner, st, t = accounts[job["account"]], statuses[job["id"]], titles_for(job["id"])
+        st, t = statuses[job["id"]], titles_for(job["id"])
         done = done_by[job["id"]]
         if job["id"] in losers:
             print(f"{job['id']}: skip (lost race '{job['race']}')")
@@ -209,7 +266,7 @@ def tick(queue_path: Path, dry: bool) -> int:
                      announced=announced, account_busy=busy[job["account"]])
         print(f"{job['id']}: {dec.action.value} part {dec.part} ({dec.reason})")
         try:
-            failures += act(job, owner, dec, t, busy, dry)
+            failures += act(job, accounts, hosts[job["id"]], dec, t, busy, dry)
         except RuntimeError as e:
             failures += 1
             open_issue(f"{ISSUE_PREFIX} {job['id']} runner error", f"```\n{e}\n```", dry)
@@ -240,20 +297,39 @@ def race_losers(jobs: list[dict], statuses: dict, done_by: dict, accounts: dict,
     return losers
 
 
-def act(job: dict, owner: str, dec, t: dict, busy: dict, dry: bool) -> int:
-    ref = f"{owner}/{job['slug']}-p{dec.part}"
-    if dec.action in (Action.LAUNCH, Action.RETRY):
-        left = gpu_hours_left(job["account"])
+def pick_account(job: dict, busy: dict) -> tuple[str, float] | None:
+    """(account, session hours) for the next part: the current account while its weekly
+    quota lasts, then the job's fallback_account. None = wait."""
+    for key in dict.fromkeys(k for k in (job["account"], job.get("fallback_account")) if k):
+        left = gpu_hours_left(key)
         hours = session_hours(job.get("max_hours", 11.0), left)
-        if hours is None:
-            print(f"{job['id']}: waits for the weekly quota reset ({left:.1f} GPU-h left)")
+        if hours is not None and not (key != job["account"] and busy[key]):
+            return key, hours
+        print(f"{job['id']}: account {key} cannot take the next part ({left:.1f} GPU-h left)")
+    return None
+
+
+def act(job: dict, accounts: dict, hosts: dict, dec, t: dict, busy: dict, dry: bool) -> int:
+    ref = f"{accounts[job['account']]}/{job['slug']}-p{dec.part}"
+    if dec.action in (Action.LAUNCH, Action.RETRY):
+        picked = pick_account(job, busy)
+        if picked is None:
+            print(f"{job['id']}: waits for GPU quota")
+            return 0
+        key, hours = picked
+        previous = hosts.get(dec.part - 1, key)
+        moved = previous != key
+        if moved and not dry and not copy_checkpoint(job, dec.part - 1, previous, key, accounts):
+            print(f"{job['id']}: checkpoint is still processing on account {key}; launches next tick")
+            busy[key] = True
             return 0
         if dec.action is Action.RETRY:
             open_issue(t["retry"] % dec.part,
                        f"`{ref}` ended with an error; retrying once.\n\n```\n{log_tail(job['account'], ref)}\n```", dry)
         if not dry:
-            print("pushed", push_part(job, owner, dec.part, hours))
-        busy[job["account"]] = True
+            print("pushed", push_part({**job, "account": key}, accounts[key], dec.part, hours,
+                                      checkpoint_dataset(job, dec.part - 1) if moved else None))
+        busy[key] = True
     elif dec.action is Action.FINISHED:
         open_issue(t["finished"], f"`{job['id']}` wrote DONE in `{ref}`. Checkpoints are in that notebook's output "
                                   f"(`ck_{job['id']}/best.pt`).", dry)

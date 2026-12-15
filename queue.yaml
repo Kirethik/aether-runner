@@ -9,6 +9,7 @@ accounts:            # account key -> Kaggle username; token = secret KAGGLE_TOK
   A: browneyeskirethik
   K: kapilkannaa
   J: ajaynmukunth
+  S: sivadharaneesh
 
 defaults: &defaults
   repo: https://github.com/Praneeth1-O-1/AETHER.git
@@ -112,6 +113,7 @@ jobs:
   - <<: *groupd
     id: c2-s0                # frozen CROMA replaces the ResNet radar encoder
     account: P
+    fallback_account: S      # takes over from the last checkpoint when P runs out of GPU hours
     slug: aether-c2-s0
     train_args: >-
       --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4

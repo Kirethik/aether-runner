@@ -49,6 +49,8 @@ def find_previous_part():
     inp = Path("/kaggle/input")
     patterns = [f"notebooks/*/*/{CK.name}/last.pt", f"*/{CK.name}/last.pt",
                 f"notebooks/*/*/*/{CK.name}/last.pt"]
+    if CFG.get("resume_dataset"):      # previous part ran on another account (runner.copy_checkpoint)
+        patterns = [f"datasets/*/{CFG['resume_dataset']}/last.pt", f"{CFG['resume_dataset']}/last.pt"]
     hits = [p for pat in patterns for p in inp.glob(pat)]
     return max(hits, key=lambda p: p.stat().st_mtime).parent if hits else None
 

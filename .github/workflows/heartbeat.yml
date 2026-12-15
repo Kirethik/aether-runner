@@ -37,6 +37,7 @@ jobs:
           KAGGLE_TOKEN_A: ${{ secrets.KAGGLE_TOKEN_A }}
           KAGGLE_TOKEN_K: ${{ secrets.KAGGLE_TOKEN_K }}
           KAGGLE_TOKEN_J: ${{ secrets.KAGGLE_TOKEN_J }}
+          KAGGLE_TOKEN_S: ${{ secrets.KAGGLE_TOKEN_S }}
           GH_TOKEN: ${{ github.token }}
         run: |
           end=$(( $(date +%s) + 340*60 ))
