@@ -95,6 +95,9 @@ jobs:
   - &groupd
     id: c1-s0                # frozen CROMA side branch
     account: A
+    # When the account has too few GPU hours left, the next part resumes from the last
+    # checkpoint on the first free account here (never one whose own run is unfinished).
+    fallback_accounts: [S, J]
     slug: aether-c1-s0
     code_dataset: aether-groupd-code
     dataset_sources: [kirethikb/aether-real-cloud-multimodal-eo, kirethikb/aether-real-cloud-addon]
@@ -113,7 +116,7 @@ jobs:
   - <<: *groupd
     id: c2-s0                # frozen CROMA replaces the ResNet radar encoder
     account: P
-    fallback_account: S      # takes over from the last checkpoint when P runs out of GPU hours
+    fallback_accounts: [S, A, J]
     slug: aether-c2-s0
     train_args: >-
       --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
@@ -124,6 +127,7 @@ jobs:
   - <<: *groupd
     id: c3-s0                # CROMA on each of the 4 seasons + seasonal ResNet
     account: K
+    fallback_accounts: [A, S, J]
     slug: aether-c3-s0
     train_args: >-
       --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
@@ -135,6 +139,7 @@ jobs:
   - <<: *groupd
     id: cr-s0                # control: C1 with a random-weight ViT
     account: J
+    fallback_accounts: [S, A]
     slug: aether-cr-s0
     train_args: >-
       --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4

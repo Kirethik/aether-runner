@@ -8,8 +8,8 @@ import pytest
 from runner import runner
 from runner.decide import Action, Decision
 
-ACCOUNTS = {"P": "pp", "S": "ss"}
-JOB = {"id": "c2", "slug": "c2", "account": "P", "fallback_account": "S", "train_args": "", "max_hours": 11.0}
+ACCOUNTS = {"P": "pp", "S": "ss", "A": "aa"}
+JOB = {"id": "c2", "slug": "c2", "account": "P", "fallback_accounts": ["S"], "train_args": "", "max_hours": 11.0}
 LAUNCH = Decision(Action.LAUNCH, 3)
 
 
@@ -24,9 +24,9 @@ def env(monkeypatch):
     return calls
 
 
-def launch(job=JOB, hosts=None, busy=None):
+def launch(job=JOB, hosts=None, busy=None, reserved=None):
     return runner.act(job, ACCOUNTS, hosts or {1: "P", 2: "P"}, LAUNCH, runner.titles_for("c2"),
-                      busy or {"P": False, "S": False}, False)
+                      busy or {"P": False, "S": False, "A": False}, reserved or {}, False)
 
 
 def test_stays_on_main_account_while_quota_lasts(env):
@@ -54,13 +54,34 @@ def test_waits_when_fallback_is_busy_or_empty(env):
     assert env["pushed"] == [] and env["copied"] == []
 
 
+def test_skips_account_whose_own_run_is_unfinished(env):
+    env["quota"]["A"] = 14.0
+    job = {**JOB, "fallback_accounts": ["A", "S"]}
+    launch(job=job, reserved={"P": {"c2"}, "A": {"c1"}})
+    launch(job=job, reserved={"P": {"c2"}})
+    assert [p[0] for p in env["pushed"]] == ["ss", "aa"]
+
+
+def test_finished_lost_and_abandoned_jobs_release_their_account():
+    jobs = [{"id": i, "account": i.upper()} for i in "abcd"] + [{"id": "e", "account": "E", "enabled": False}]
+    res = runner.reservations(jobs, {"a"}, {"b"}, {runner.titles_for("c")["gave_up"]})
+    assert res == {"D": {"d"}}
+
+
+def test_survey_prefers_the_retry_over_the_failed_copy(monkeypatch):
+    live = {"pp/c2-p1": "ERROR", "ss/c2-p1": "RUNNING"}
+    monkeypatch.setattr(runner, "part_status", lambda a, ref: live.get(ref))
+    st, hosts = runner.survey([JOB], ACCOUNTS)
+    assert (st["c2"], hosts["c2"]) == ({1: "RUNNING"}, {1: "S"})
+
+
 def test_continues_on_fallback_from_its_own_notebook(env):
     launch(job={**JOB, "account": "S"}, hosts={1: "P", 2: "S"})
     assert env["pushed"] == [("ss", 3, 11.0, None)] and not env["copied"]
 
 
 def test_job_without_fallback_waits(env):
-    launch(job={k: v for k, v in JOB.items() if k != "fallback_account"})
+    launch(job={k: v for k, v in JOB.items() if k != "fallback_accounts"})
     assert env["pushed"] == []
 
 

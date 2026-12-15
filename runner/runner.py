@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from runner.decide import RUNNING_STATES, Action, decide, race_leaders, session_hours
+from runner.decide import FAILED_STATES, RUNNING_STATES, Action, decide, race_leaders, session_hours
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path(__file__).with_name("part_template.py")
@@ -213,15 +213,15 @@ def survey(jobs: list[dict], accounts: dict) -> tuple[dict[str, dict[int, str]],
     statuses, hosts = {}, {}
     for job in jobs:
         st, host = {}, {}
-        # Fallback first: a part that failed on the main account may have been retried there.
-        keys = [k for k in (job.get("fallback_account"), job["account"]) if k]
+        keys = [job["account"], *job.get("fallback_accounts", [])]
         if job.get("enabled", True):
             for p in range(1, job.get("max_parts", 3) + 1):
                 for key in keys:
                     s = part_status(key, f"{accounts[key]}/{job['slug']}-p{p}")
                     if s is not None:
                         st[p], host[p] = s, key
-                        break
+                        if s not in FAILED_STATES:     # a failed part may have been retried elsewhere
+                            break
                 if p not in st:
                     break
         statuses[job["id"]], hosts[job["id"]] = st, host
@@ -251,6 +251,7 @@ def tick(queue_path: Path, dry: bool) -> int:
             has_done_marker(job["account"], f"{owner}/{job['slug']}-p{last}")
     finished = {j for j, d in done_by.items() if d}
     losers = race_losers(jobs, statuses, done_by, accounts, dry)
+    reserved = reservations(jobs, finished, losers, titles)
     failures = 0
     for job in jobs:
         st, t = statuses[job["id"]], titles_for(job["id"])
@@ -266,7 +267,7 @@ def tick(queue_path: Path, dry: bool) -> int:
                      announced=announced, account_busy=busy[job["account"]])
         print(f"{job['id']}: {dec.action.value} part {dec.part} ({dec.reason})")
         try:
-            failures += act(job, accounts, hosts[job["id"]], dec, t, busy, dry)
+            failures += act(job, accounts, hosts[job["id"]], dec, t, busy, reserved, dry)
         except RuntimeError as e:
             failures += 1
             open_issue(f"{ISSUE_PREFIX} {job['id']} runner error", f"```\n{e}\n```", dry)
@@ -297,22 +298,36 @@ def race_losers(jobs: list[dict], statuses: dict, done_by: dict, accounts: dict,
     return losers
 
 
-def pick_account(job: dict, busy: dict) -> tuple[str, float] | None:
+def reservations(jobs: list[dict], finished: set[str], losers: set[str], titles: set[str]) -> dict[str, set[str]]:
+    """Account -> unfinished jobs living on it. Another job may not use such an
+    account as its fallback, so it cannot take the quota that run still needs."""
+    res: dict[str, set[str]] = {}
+    for j in jobs:
+        over = j["id"] in finished or j["id"] in losers or titles_for(j["id"])["gave_up"] in titles
+        if j.get("enabled", True) and not over:
+            res.setdefault(j["account"], set()).add(j["id"])
+    return res
+
+
+def pick_account(job: dict, busy: dict, reserved: dict) -> tuple[str, float] | None:
     """(account, session hours) for the next part: the current account while its weekly
-    quota lasts, then the job's fallback_account. None = wait."""
-    for key in dict.fromkeys(k for k in (job["account"], job.get("fallback_account")) if k):
+    quota lasts, then the first free one of the job's fallback_accounts. None = wait."""
+    for key in dict.fromkeys([job["account"], *job.get("fallback_accounts", [])]):
+        if key != job["account"] and (busy[key] or reserved.get(key, set()) - {job["id"]}):
+            print(f"{job['id']}: fallback account {key} is in use by another run")
+            continue
         left = gpu_hours_left(key)
         hours = session_hours(job.get("max_hours", 11.0), left)
-        if hours is not None and not (key != job["account"] and busy[key]):
+        if hours is not None:
             return key, hours
         print(f"{job['id']}: account {key} cannot take the next part ({left:.1f} GPU-h left)")
     return None
 
 
-def act(job: dict, accounts: dict, hosts: dict, dec, t: dict, busy: dict, dry: bool) -> int:
+def act(job: dict, accounts: dict, hosts: dict, dec, t: dict, busy: dict, reserved: dict, dry: bool) -> int:
     ref = f"{accounts[job['account']]}/{job['slug']}-p{dec.part}"
     if dec.action in (Action.LAUNCH, Action.RETRY):
-        picked = pick_account(job, busy)
+        picked = pick_account(job, busy, reserved)
         if picked is None:
             print(f"{job['id']}: waits for GPU quota")
             return 0
