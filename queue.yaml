@@ -147,3 +147,20 @@ jobs:
       --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
       --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
       --croma side --croma-random
+  # ---- Terrain runs (approved 2026-12-16, seed 0): what DEM adds to C1 ----
+  # Code, weights and caches: each account's private aether-terrain-code dataset.
+  # The partner run lia-s0 (radar incidence angle + slope/curvature) is on nandy120,
+  # which has no secret here yet, so it is not listed.
+  - <<: *groupd
+    id: nodem-s0             # C1 trained without DEM
+    account: S
+    fallback_accounts: [J]
+    slug: aether-nodem-s0
+    code_dataset: aether-terrain-code
+    train_args: >-
+      --split-key official --epochs 45 --batch-size 12 --accum-steps 1 --num-workers 4
+      --drop-optical 0.5 --drop-sar 0.5 --drop-dem 0.5 --amp fp16
+      --selection-metric best_iou --seed 0 --road-cldice-weight 0.5 --full-res-channels 16
+      --road-weight 1.0 --building-weight 1.0 --pos-weight-scale 0.5
+      --croma side --croma-weights {BUNDLE}/weights/croma_base_s1_encoder.pt
+      --modalities optical,sar
